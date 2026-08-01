@@ -1,0 +1,220 @@
+// Prisma schema for the Disaster Response Intelligence Platform — core-backend.
+//
+// Scope note: this schema covers the foundation layer (auth, incidents, reports,
+// resources, audit timeline). AI-derived tables (agent_outputs, severity fields
+// populated by AI, cross-agency incident-linking metadata) are intentionally
+// NOT included yet — those are added when the AI/Operations Intelligence layer
+// is implemented, per the frozen architecture's build order. Fields that will
+// eventually be written by AI agents (severity, severityConfidence,
+// priorityScore) exist on Incident now because they are also settable manually
+// by an operator — this is not a placeholder, it's a real field used by the
+// manual severity-assignment flow shipped in this phase.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum UserRole {
+  CITIZEN
+  OPERATOR
+  FIELD_RESPONDER
+  AGENCY_ADMIN
+  SYSTEM_ADMIN
+}
+
+enum AgencyType {
+  FIRE
+  POLICE
+  MEDICAL
+  DISASTER_MGMT
+  NGO
+}
+
+enum DisasterType {
+  FLOOD
+  FIRE
+  EARTHQUAKE
+  LANDSLIDE
+  BUILDING_COLLAPSE
+  CYCLONE
+  OTHER
+}
+
+enum IncidentStatus {
+  PENDING_VALIDATION
+  VALIDATED
+  PRIORITIZED
+  ASSIGNED
+  IN_PROGRESS
+  RESOLVED
+  CLOSED
+  REJECTED
+}
+
+enum Severity {
+  MINOR
+  MODERATE
+  SEVERE
+  CRITICAL
+}
+
+enum ReportMediaType {
+  IMAGE
+  VIDEO
+  NONE
+}
+
+enum ReportValidationStatus {
+  PENDING
+  VALID
+  DUPLICATE
+  REJECTED
+}
+
+enum ResourceType {
+  AMBULANCE
+  FIRE_TRUCK
+  RESCUE_BOAT
+  MEDICAL_TEAM
+  POLICE_UNIT
+  HEAVY_MACHINERY
+}
+
+enum ResourceStatus {
+  AVAILABLE
+  EN_ROUTE
+  ON_SCENE
+  UNAVAILABLE
+}
+
+enum TimelineActorType {
+  SYSTEM
+  AGENT
+  HUMAN
+}
+
+model Agency {
+  id        String     @id @default(uuid())
+  name      String
+  type      AgencyType
+  createdAt DateTime   @default(now()) @map("created_at")
+
+  users     User[]
+  resources Resource[]
+
+  @@map("agencies")
+}
+
+model User {
+  id           String    @id @default(uuid())
+  name         String
+  email        String    @unique
+  passwordHash String    @map("password_hash")
+  phone        String?
+  role         UserRole  @default(CITIZEN)
+  agencyId     String?   @map("agency_id")
+  agency       Agency?   @relation(fields: [agencyId], references: [id])
+  createdAt    DateTime  @default(now()) @map("created_at")
+
+  reportsSubmitted Report[]         @relation("SubmittedReports")
+  incidentsReported Incident[]      @relation("ReportedIncidents")
+  timelineActions   TimelineEvent[] @relation("HumanTimelineActions")
+
+  @@index([agencyId])
+  @@map("users")
+}
+
+model Incident {
+  id                 String         @id @default(uuid())
+  disasterType       DisasterType   @map("disaster_type")
+  status             IncidentStatus @default(PENDING_VALIDATION)
+  severity           Severity?
+  severityConfidence Float?         @map("severity_confidence")
+  priorityScore      Float?         @map("priority_score")
+
+  locationLat        Float          @map("location_lat")
+  locationLng         Float          @map("location_lng")
+  address             String?
+
+  description         String
+
+  reportedById         String         @map("reported_by")
+  reportedBy           User           @relation("ReportedIncidents", fields: [reportedById], references: [id])
+
+  createdAt            DateTime       @default(now()) @map("created_at")
+  updatedAt            DateTime       @updatedAt @map("updated_at")
+  resolvedAt           DateTime?      @map("resolved_at")
+  slaDeadline          DateTime?      @map("sla_deadline")
+
+  isDuplicateOf        String?        @map("is_duplicate_of")
+  duplicateOfIncident  Incident?      @relation("DuplicateLink", fields: [isDuplicateOf], references: [id])
+  duplicates           Incident[]     @relation("DuplicateLink")
+
+  reports              Report[]
+  timeline             TimelineEvent[]
+
+  @@index([status])
+  @@index([disasterType])
+  @@index([severity])
+  @@map("incidents")
+}
+
+model Report {
+  id                 String                 @id @default(uuid())
+  incidentId         String?                @map("incident_id")
+  incident           Incident?              @relation(fields: [incidentId], references: [id])
+
+  submittedById      String                 @map("submitted_by")
+  submittedBy        User                   @relation("SubmittedReports", fields: [submittedById], references: [id])
+
+  mediaUrl           String?                @map("media_url")
+  mediaType          ReportMediaType        @default(NONE) @map("media_type")
+
+  rawDescription     String                 @map("raw_description")
+  gpsLat             Float?                 @map("gps_lat")
+  gpsLng             Float?                 @map("gps_lng")
+  deviceMetadata     Json?                  @map("device_metadata")
+
+  validationStatus   ReportValidationStatus @default(PENDING) @map("validation_status")
+
+  createdAt          DateTime               @default(now()) @map("created_at")
+
+  @@index([incidentId])
+  @@index([submittedById])
+  @@map("reports")
+}
+
+model Resource {
+  id            String         @id @default(uuid())
+  agencyId      String         @map("agency_id")
+  agency        Agency         @relation(fields: [agencyId], references: [id])
+  type          ResourceType
+  status        ResourceStatus @default(AVAILABLE)
+  locationLat   Float?         @map("location_lat")
+  locationLng   Float?         @map("location_lng")
+  lastUpdatedAt DateTime       @default(now()) @updatedAt @map("last_updated_at")
+
+  @@index([agencyId])
+  @@index([status])
+  @@map("resources")
+}
+
+model TimelineEvent {
+  id         String            @id @default(uuid())
+  incidentId String            @map("incident_id")
+  incident   Incident          @relation(fields: [incidentId], references: [id])
+  eventType  String            @map("event_type")
+  payload    Json
+  actorType  TimelineActorType @map("actor_type")
+  actorId    String?           @map("actor_id")
+  actor      User?             @relation("HumanTimelineActions", fields: [actorId], references: [id])
+  createdAt  DateTime          @default(now()) @map("created_at")
+
+  @@index([incidentId])
+  @@map("timeline_events")
+}

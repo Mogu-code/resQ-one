@@ -1,0 +1,37 @@
+# --- Build stage ---
+FROM node:20-alpine AS builder
+
+WORKDIR /app
+
+# Copy the shared-types package first (workspace dependency)
+COPY shared-libs/types ./shared-libs/types
+RUN cd shared-libs/types && npm install && npm run build
+
+# Install backend dependencies (relies on the local file: dependency built above)
+COPY services/core-backend/package.json services/core-backend/package-lock.json* ./services/core-backend/
+RUN cd services/core-backend && npm install
+
+# Copy source and build
+COPY services/core-backend ./services/core-backend
+RUN cd services/core-backend && npm run prisma:generate && npm run build
+
+# --- Runtime stage ---
+FROM node:20-alpine AS runtime
+
+WORKDIR /app
+
+ENV NODE_ENV=production
+
+COPY --from=builder /app/shared-libs/types ./shared-libs/types
+COPY --from=builder /app/services/core-backend/node_modules ./services/core-backend/node_modules
+COPY --from=builder /app/services/core-backend/dist ./services/core-backend/dist
+COPY --from=builder /app/services/core-backend/prisma ./services/core-backend/prisma
+COPY --from=builder /app/services/core-backend/package.json ./services/core-backend/package.json
+
+RUN mkdir -p /app/uploads
+
+WORKDIR /app/services/core-backend
+
+EXPOSE 4000
+
+CMD ["sh", "-c", "npm run prisma:migrate && node dist/server.js"]
